@@ -36,7 +36,7 @@ RULES: List[Tuple[str, str, re.Pattern[str], str]] = [
     (
         "WARN",
         "NOT_NULL_NO_DEFAULT",
-        re.compile(r"\bADD\s+(?:COLUMN\s+)?[A-Za-z0-9_\"`\[\]]+\s+[^;]*\bNOT\s+NULL\b(?![^;]*\bDEFAULT\b)", re.I),
+        re.compile(r"\bADD\s+(?:COLUMN\s+)?[A-Za-z0-9_\"`\[\]]+\s+", re.I),
         "ADD COLUMN NOT NULL without DEFAULT may fail on existing rows",
     ),
     (
@@ -71,6 +71,27 @@ def sanitize_sql(sql: str) -> str:
     return TOKEN_RE.sub(_mask_preserving_newlines, sql)
 
 
+def _column_definition(sql: str, start: int) -> str:
+    """Return the ADD clause from start up to its top-level comma or semicolon, without parenthesised parts."""
+    depth = 0
+    out: List[str] = []
+    for ch in sql[start:]:
+        if ch == ";" or (ch == "," and depth == 0):
+            break
+        if ch == "(":
+            depth += 1
+            out.append(" ")
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
+def _not_null_without_default(definition: str) -> bool:
+    return bool(re.search(r"\bNOT\s+NULL\b", definition, re.I)) and not re.search(r"\bDEFAULT\b", definition, re.I)
+
+
 def scan_sql(sql: str) -> List[Tuple[str, str, int, str]]:
     """Scan SQL text and return sorted (severity, code, line_no, message) findings."""
     findings: List[Tuple[str, str, int, str]] = []
@@ -78,6 +99,8 @@ def scan_sql(sql: str) -> List[Tuple[str, str, int, str]]:
     for sev, code, pat, msg in RULES:
         for m in pat.finditer(cleaned):
             if code == "UPDATE_NO_WHERE" and re.search(r"\bWHERE\b", m.group(0), re.I):
+                continue
+            if code == "NOT_NULL_NO_DEFAULT" and not _not_null_without_default(_column_definition(cleaned, m.end())):
                 continue
             line_no = cleaned.count("\n", 0, m.start()) + 1
             findings.append((sev, code, line_no, msg))

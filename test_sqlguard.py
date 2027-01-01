@@ -45,6 +45,27 @@ class TestSqlGuard(unittest.TestCase):
         codes = [f[1] for f in scan_sql(sql)]
         self.assertEqual(codes, ["DROP_OBJECT", "TRUNCATE", "ALTER_TYPE", "DROP_COLUMN"])
 
+    def test_not_null_default_is_checked_per_column(self):
+        safe = [
+            "ALTER TABLE t ADD COLUMN a INT DEFAULT 0 NOT NULL;",
+            "ALTER TABLE t ADD COLUMN a NUMERIC(10, 2) DEFAULT 0 NOT NULL;",
+            "ALTER TABLE t ADD CONSTRAINT c CHECK (a IS NOT NULL);",
+            "ALTER TABLE t ADD COLUMN IF NOT EXISTS a INT;",
+        ]
+        for sql in safe:
+            with self.subTest(sql=sql):
+                self.assertEqual(scan_sql(sql), [])
+
+        risky = [
+            "ALTER TABLE t ADD COLUMN a INT NOT NULL, ADD COLUMN b INT DEFAULT 0;",
+            "ALTER TABLE t ADD COLUMN a INT DEFAULT 0, ADD COLUMN b INT NOT NULL;",
+            "ALTER TABLE t ADD COLUMN a NUMERIC(10, 2) NOT NULL;",
+            "ALTER TABLE t ADD COLUMN IF NOT EXISTS a INT NOT NULL;",
+        ]
+        for sql in risky:
+            with self.subTest(sql=sql):
+                self.assertEqual([f[1] for f in scan_sql(sql)], ["NOT_NULL_NO_DEFAULT"])
+
     def test_directory_scan_strict_and_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "001.sql"
