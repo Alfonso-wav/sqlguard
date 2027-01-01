@@ -15,6 +15,9 @@ TOKEN_RE = re.compile(
     re.MULTILINE,
 )
 
+# Actions that can follow a comma in ALTER TABLE, so the comma doesn't start another added column.
+NEXT_ACTION_RE = re.compile(r"\s*(?:ADD|ALTER|CHANGE|DROP|MODIFY|RENAME)\b", re.I)
+
 RULES: List[Tuple[str, str, re.Pattern[str], str]] = [
     ("CRITICAL", "DROP_OBJECT", re.compile(r"\bDROP\s+(?:TABLE|DATABASE|SCHEMA)\b", re.I), "Destructive DROP detected"),
     ("CRITICAL", "TRUNCATE", re.compile(r"\bTRUNCATE\s+(?:TABLE\s+)?[A-Za-z0-9_.\"`\[\]]+", re.I), "TRUNCATE wipes all rows"),
@@ -36,7 +39,7 @@ RULES: List[Tuple[str, str, re.Pattern[str], str]] = [
     (
         "WARN",
         "NOT_NULL_NO_DEFAULT",
-        re.compile(r"\bADD\s+(?:COLUMN\s+)?[A-Za-z0-9_\"`\[\]]+\s+", re.I),
+        re.compile(r"\bADD\s+(?:COLUMN\b\s*)?(?=[A-Za-z0-9_\"`\[(])", re.I),
         "ADD COLUMN NOT NULL without DEFAULT may fail on existing rows",
     ),
     (
@@ -71,21 +74,32 @@ def sanitize_sql(sql: str) -> str:
     return TOKEN_RE.sub(_mask_preserving_newlines, sql)
 
 
-def _column_definition(sql: str, start: int) -> str:
-    """Return the ADD clause from start up to its top-level comma or semicolon, without parenthesised parts."""
+def _added_columns(sql: str, start: int) -> List[str]:
+    """Split what follows ADD into column definitions, without their parenthesised parts.
+
+    Covers ``ADD a ...``, lists such as ``ADD a ..., b ...`` and ``ADD COLUMN (a ..., b ...)``.
+    """
+    base = 1 if sql[start] == "(" else 0
     depth = 0
-    out: List[str] = []
-    for ch in sql[start:]:
-        if ch == ";" or (ch == "," and depth == 0):
+    columns: List[List[str]] = [[]]
+    for pos in range(start, len(sql)):
+        ch = sql[pos]
+        if ch == ";":
             break
         if ch == "(":
             depth += 1
-            out.append(" ")
+            columns[-1].append(" ")
         elif ch == ")":
             depth -= 1
-        elif depth == 0:
-            out.append(ch)
-    return "".join(out)
+            if depth < base:
+                break
+        elif ch == "," and depth == base:
+            if NEXT_ACTION_RE.match(sql, pos + 1):
+                break
+            columns.append([])
+        elif depth == base:
+            columns[-1].append(ch)
+    return ["".join(column) for column in columns]
 
 
 def _not_null_without_default(definition: str) -> bool:
@@ -100,7 +114,9 @@ def scan_sql(sql: str) -> List[Tuple[str, str, int, str]]:
         for m in pat.finditer(cleaned):
             if code == "UPDATE_NO_WHERE" and re.search(r"\bWHERE\b", m.group(0), re.I):
                 continue
-            if code == "NOT_NULL_NO_DEFAULT" and not _not_null_without_default(_column_definition(cleaned, m.end())):
+            if code == "NOT_NULL_NO_DEFAULT" and not any(
+                _not_null_without_default(column) for column in _added_columns(cleaned, m.end())
+            ):
                 continue
             line_no = cleaned.count("\n", 0, m.start()) + 1
             findings.append((sev, code, line_no, msg))

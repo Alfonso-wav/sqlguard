@@ -51,6 +51,8 @@ class TestSqlGuard(unittest.TestCase):
             "ALTER TABLE t ADD COLUMN a NUMERIC(10, 2) DEFAULT 0 NOT NULL;",
             "ALTER TABLE t ADD CONSTRAINT c CHECK (a IS NOT NULL);",
             "ALTER TABLE t ADD COLUMN IF NOT EXISTS a INT;",
+            "ALTER TABLE t ADD COLUMN (a INT DEFAULT 0 NOT NULL, b INT);",
+            "ALTER TABLE t ADD COLUMN a INT, ALTER COLUMN b SET NOT NULL;",
         ]
         for sql in safe:
             with self.subTest(sql=sql):
@@ -61,6 +63,8 @@ class TestSqlGuard(unittest.TestCase):
             "ALTER TABLE t ADD COLUMN a INT DEFAULT 0, ADD COLUMN b INT NOT NULL;",
             "ALTER TABLE t ADD COLUMN a NUMERIC(10, 2) NOT NULL;",
             "ALTER TABLE t ADD COLUMN IF NOT EXISTS a INT NOT NULL;",
+            "ALTER TABLE t ADD COLUMN (a INT NOT NULL, b INT DEFAULT 0);",
+            "ALTER TABLE t ADD a INT DEFAULT 0, b INT NOT NULL;",
         ]
         for sql in risky:
             with self.subTest(sql=sql):
